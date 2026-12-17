@@ -13,6 +13,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from i18n import norm_lang, pick
+
 FIB_RETRACE = [
     (0.236, "23.6%（極強勢淺回檔）"),
     (0.382, "38.2%（強勢黃金分割・常見第4波）"),
@@ -24,6 +26,39 @@ FIB_EXTEND = [
     (1.272, "127.2%（第一波段目標）"),
     (1.618, "161.8%（黃金延伸目標）"),
 ]
+
+
+def _fib_tables(lang: str):
+    lg = norm_lang(lang)
+    if lg == "en":
+        return (
+            [
+                (0.236, "23.6% (Very Strong Shallow Pullback)"),
+                (0.382, "38.2% (Strong Fib Support · Typical Wave 4)"),
+                (0.500, "50.0% (Midpoint Support)"),
+                (0.618, "61.8% (Golden Pocket · Typical Wave 2)"),
+                (0.786, "78.6% (Last Line of Defense)"),
+            ],
+            [
+                (1.272, "127.2% (1st Extension Target)"),
+                (1.618, "161.8% (Golden Extension Target)"),
+            ],
+        )
+    if lg == "ko":
+        return (
+            [
+                (0.236, "23.6% (초강세 얕은 조정)"),
+                (0.382, "38.2% (강세 피보나치 지지 · 일반적 4파)"),
+                (0.500, "50.0% (중간 지지선)"),
+                (0.618, "61.8% (황금비율 핵심 방어선 · 일반적 2파)"),
+                (0.786, "78.6% (상승 추세 최후 방어선)"),
+            ],
+            [
+                (1.272, "127.2% (1차 파동 목표가)"),
+                (1.618, "161.8% (황금 확장 목표가)"),
+            ],
+        )
+    return FIB_RETRACE, FIB_EXTEND
 
 
 # ---------------------------------------------------------------------------
@@ -90,20 +125,21 @@ def detect_pivots(d: pd.DataFrame, lookback: int = 250) -> list[dict]:
 # ---------------------------------------------------------------------------
 # 2. 波浪標示與黃金分割分析
 # ---------------------------------------------------------------------------
-def analyze_waves(d: pd.DataFrame, lookback: int = 250) -> dict:
+def analyze_waves(d: pd.DataFrame, lookback: int = 250, lang: str = "zh") -> dict:
     """分析目前所處的艾略特波浪位置、黃金分割支撐/目標位，以及頂底背離。"""
+    lg = norm_lang(lang)
     pivots = detect_pivots(d, lookback=lookback)
     close = float(d["Close"].iloc[-1])
-    last_date = d.index[-1]
     last_rsi = float(d["RSI"].iloc[-1]) if "RSI" in d and pd.notna(d["RSI"].iloc[-1]) else np.nan
+    origin_lbl = pick(lg, "[0] 起漲", "[0] Origin", "[0] 시작점")
 
     if len(pivots) < 2:
         return {
             "pivots": pivots,
-            "wave_stage": "資料不足",
+            "wave_stage": pick(lg, "資料不足", "Insufficient Data", "데이터 부족"),
             "wave_quality": "unknown",
-            "path_str": "歷史轉折點不足，無法標示波浪",
-            "fib_str": "資料不足，無法計算黃金分割",
+            "path_str": pick(lg, "歷史轉折點不足，無法標示波浪", "Not enough historical pivots to label waves", "과거 변곡점이 부족하여 파동을 표시할 수 없습니다"),
+            "fib_str": pick(lg, "資料不足，無法計算黃金分割", "Insufficient data to calculate Fibonacci levels", "데이터가 부족하여 피보나치 비율을 계산할 수 없습니다"),
             "fib": None,
             "divergence": None,
         }
@@ -115,7 +151,6 @@ def analyze_waves(d: pd.DataFrame, lookback: int = 250) -> dict:
 
     lows_before_peak = [k for k in low_pivots if k < peak_k]
     if lows_before_peak:
-        # 若距離 peak_k 超過 7 個轉折，從 peak_k 往前最多 7 個轉折內找起漲低點，確保聚焦於近半年至一年的主波段
         cand_lows = [k for k in lows_before_peak if peak_k - k <= 7] or lows_before_peak
         anchor_k = min(cand_lows, key=lambda k: pivots[k]["price"])
     else:
@@ -124,7 +159,7 @@ def analyze_waves(d: pd.DataFrame, lookback: int = 250) -> dict:
     for p in pivots:
         p["label"] = ""
 
-    pivots[anchor_k]["label"] = "[0] 起漲"
+    pivots[anchor_k]["label"] = origin_lbl
     origin_price = pivots[anchor_k]["price"]
     wave_num = 0
     in_correction = False
@@ -170,8 +205,7 @@ def analyze_waves(d: pd.DataFrame, lookback: int = 250) -> dict:
                             corr_step = 1
                             p["label"] = "ⓐ"
                     else:
-                        # 在主升段展開前跌破起漲點，重設起漲點
-                        p["label"] = "[0] 起漲"
+                        p["label"] = origin_lbl
                         origin_price = p["price"]
                         wave_num = 0
                 elif wave_num == 3:
@@ -200,7 +234,6 @@ def analyze_waves(d: pd.DataFrame, lookback: int = 250) -> dict:
                 corr_step = 2
                 p["label"] = "ⓑ"
             elif p["kind"] == "H" and corr_step == 3:
-                # 修正浪結束後再創高
                 wave_num = 1
                 in_correction = False
                 p["label"] = "①"
@@ -209,16 +242,14 @@ def analyze_waves(d: pd.DataFrame, lookback: int = 250) -> dict:
     # 決定用來計算黃金分割的「主參考上漲波段 (L0 -> H1)」
     high_indices = [k for k, p in enumerate(pivots) if p["kind"] == "H"]
     low_indices = [k for k, p in enumerate(pivots) if p["kind"] == "L"]
+    fib_retrace_tbl, fib_extend_tbl = _fib_tables(lg)
     fib = None
     if high_indices and low_indices:
-        # 取主波段最高點 peak_k 作為 H1
         h_k = peak_k
         h_piv = pivots[h_k]
         prior_lows = [k for k in low_indices if k < h_k]
         if prior_lows:
             last_l_k = prior_lows[-1]
-            # 若目前收盤價仍在最近一次子波段低點之上，且該子波段漲幅 >= 15%，用子波段低點；
-            # 若股價已跌破最近子波段低點（代表正在修正整個大波段），則改用主循環起漲點 [0] 或近一年最低點
             if close >= pivots[last_l_k]["price"] and (h_piv["price"] / pivots[last_l_k]["price"] - 1 >= 0.15):
                 l_piv = pivots[last_l_k]
             elif close >= pivots[anchor_k]["price"] * 0.95:
@@ -233,18 +264,18 @@ def analyze_waves(d: pd.DataFrame, lookback: int = 250) -> dict:
         if span > 0:
             retrace_pct = (hi_p - close) / span * 100
             retrace_levels = [
-                {"ratio": r, "name": name, "price": round(hi_p - r * span, 2)} for r, name in FIB_RETRACE
+                {"ratio": r, "name": name, "price": round(hi_p - r * span, 2)} for r, name in fib_retrace_tbl
             ]
             extend_levels = [
-                {"ratio": r, "name": name, "price": round(lo_p + r * span, 2)} for r, name in FIB_EXTEND
+                {"ratio": r, "name": name, "price": round(lo_p + r * span, 2)} for r, name in fib_extend_tbl
             ]
             fib = {
                 "low_date": f"{l_piv['date']:%Y-%m-%d}",
                 "low_price": round(lo_p, 2),
-                "low_label": l_piv.get("label") or "波段低點",
+                "low_label": l_piv.get("label") or pick(lg, "波段低點", "Swing Low", "스윙 저점"),
                 "high_date": f"{h_piv['date']:%Y-%m-%d}",
                 "high_price": round(hi_p, 2),
-                "high_label": h_piv.get("label") or "波段高點",
+                "high_label": h_piv.get("label") or pick(lg, "波段高點", "Swing High", "스윙 고점"),
                 "gain_pct": round((hi_p / lo_p - 1) * 100, 1),
                 "retrace_pct": round(retrace_pct, 1),
                 "retrace_levels": retrace_levels,
@@ -266,72 +297,169 @@ def analyze_waves(d: pd.DataFrame, lookback: int = 250) -> dict:
         if h2["price"] > h1["price"] * 1.01 and h2["rsi"] < h1["rsi"] - 3.5 and close >= h2["price"] * 0.92:
             divergence = {
                 "type": "bearish",
-                "title": "⚠️ 高檔頂背離（第 5 波末升段警訊）",
-                "desc": f"波段高點從 {h1['price']:,.1f} 創高到 {h2['price']:,.1f}，但 RSI 從 {h1['rsi']:.0f} 降到 {h2['rsi']:.0f}，上攻動能減弱",
+                "title": pick(
+                    lg,
+                    "⚠️ 高檔頂背離（第 5 波末升段警訊）",
+                    "⚠️ Bearish RSI Divergence (Wave 5 Exhaustion Alert)",
+                    "⚠️ 고점 하락 다이버전스 (5파 말기 과열 경고)",
+                ),
+                "desc": pick(
+                    lg,
+                    f"波段高點從 {h1['price']:,.1f} 創高到 {h2['price']:,.1f}，但 RSI 從 {h1['rsi']:.0f} 降到 {h2['rsi']:.0f}，上攻動能減弱",
+                    f"Swing high rose from {h1['price']:,.1f} to {h2['price']:,.1f}, while RSI fell from {h1['rsi']:.0f} to {h2['rsi']:.0f}—upside momentum fading",
+                    f"고점은 {h1['price']:,.1f}에서 {h2['price']:,.1f}로 높아졌으나 RSI는 {h1['rsi']:.0f}에서 {h2['rsi']:.0f}로 낮아져 상승 모멘텀 둔화",
+                ),
             }
     if divergence is None and len(l_pivs) >= 1 and pd.notna(last_rsi):
         prev_l = l_pivs[-1]
         if close <= prev_l["price"] * 1.03 and last_rsi > prev_l["rsi"] + 3.0 and last_rsi < 48:
             divergence = {
                 "type": "bullish",
-                "title": "✨ 低檔底背離（下殺力道衰竭）",
-                "desc": f"股價回測低點（{close:,.1f} vs 前低 {prev_l['price']:,.1f}），但 RSI 未破底（{last_rsi:.0f} > {prev_l['rsi']:.0f}）",
+                "title": pick(
+                    lg,
+                    "✨ 低檔底背離（下殺力道衰竭）",
+                    "✨ Bullish RSI Divergence (Selling Momentum Fading)",
+                    "✨ 저점 상승 다이버전스 (하락 압력 둔화)",
+                ),
+                "desc": pick(
+                    lg,
+                    f"股價回測低點（{close:,.1f} vs 前低 {prev_l['price']:,.1f}），但 RSI 未破底（{last_rsi:.0f} > {prev_l['rsi']:.0f}）",
+                    f"Price retested low ({close:,.1f} vs. prior low {prev_l['price']:,.1f}), while RSI made a higher low ({last_rsi:.0f} > {prev_l['rsi']:.0f})",
+                    f"주가가 전저점 부근({close:,.1f} vs 전저 {prev_l['price']:,.1f})을 재시험했으나 RSI는 저점을 높임({last_rsi:.0f} > {prev_l['rsi']:.0f})",
+                ),
             }
 
     # 根據最後一個轉折與目前股價位置，綜合判定目前的「波浪階段」
     last_p = pivots[-1]
     ret = fib["retrace_pct"] if fib else 0.0
     if fib and ret > 85:
-        wave_stage = "📉 A-B-C 修正浪（跌破起漲防線）"
+        wave_stage = pick(
+            lg,
+            "📉 A-B-C 修正浪（跌破起漲防線）",
+            "📉 A-B-C Correction (Broke Origin Defense)",
+            "📉 A-B-C 조정파 (시작점 방어선 이탈)",
+        )
         wave_quality = "weak"
     elif in_correction:
         if corr_step >= 2 and close < last_p["price"]:
-            wave_stage = f"📉 ⓒ 波下殺修正中（已回吐前波漲幅 {ret:.0f}%）"
+            wave_stage = pick(
+                lg,
+                f"📉 ⓒ 波下殺修正中（已回吐前波漲幅 {ret:.0f}%）",
+                f"📉 Wave ⓒ Decline in Progress (Retraced {ret:.0f}%)",
+                f"📉 ⓒ파 하락 조정 중 (직전 상승분의 {ret:.0f}% 반납)",
+            )
         else:
-            wave_stage = f"📉 A-B-C 修正整理中（已回吐前波漲幅 {ret:.0f}%）"
+            wave_stage = pick(
+                lg,
+                f"📉 A-B-C 修正整理中（已回吐前波漲幅 {ret:.0f}%）",
+                f"📉 A-B-C Corrective Consolidation (Retraced {ret:.0f}%)",
+                f"📉 A-B-C 조정 횡보 중 (직전 상승분의 {ret:.0f}% 반납)",
+            )
         wave_quality = "Wait"
     elif last_p["kind"] == "H":
-        # 從波段高點拉回中
         next_w = 2 if wave_num == 1 else 4 if wave_num == 3 else None
-        w_name = f"第 {next_w} 波" if next_w else "波段"
+        w_name = pick(
+            lg,
+            f"第 {next_w} 波" if next_w else "波段",
+            f"Wave {next_w} " if next_w else "Swing ",
+            f"{next_w}파 " if next_w else "스윙 ",
+        )
         if 30 <= ret <= 66:
-            wave_stage = f"🌊 {w_name}黃金分割回檔中（已回吐 {ret:.0f}%，位於 38.2%～61.8% 甜蜜區）"
+            wave_stage = pick(
+                lg,
+                f"🌊 {w_name}黃金分割回檔中（已回吐 {ret:.0f}%，位於 38.2%～61.8% 甜蜜區）",
+                f"🌊 {w_name}Fibonacci Pullback ({ret:.0f}% retraced, in 38.2%–61.8% sweet spot)",
+                f"🌊 {w_name}피보나치 눌림목 진행 중 ({ret:.0f}% 되돌림, 38.2%~61.8% 핵심 구간)",
+            )
             wave_quality = "sweet"
         elif 15 <= ret < 30:
-            wave_stage = f"🌊 {w_name}淺幅強勢回檔（已回吐 {ret:.0f}%，接近 23.6%～38.2%）"
+            wave_stage = pick(
+                lg,
+                f"🌊 {w_name}淺幅強勢回檔（已回吐 {ret:.0f}%，接近 23.6%～38.2%）",
+                f"🌊 {w_name}Shallow Strong Pullback ({ret:.0f}% retraced, near 23.6%–38.2%)",
+                f"🌊 {w_name}얕은 강세 조정 ({ret:.0f}% 되돌림, 23.6%~38.2% 근접)",
+            )
             wave_quality = "shallow"
         elif 66 < ret <= 85:
-            wave_stage = f"🌊 {w_name}深幅回檔（已回吐 {ret:.0f}%，測試 61.8%～78.6% 最後防線）"
+            wave_stage = pick(
+                lg,
+                f"🌊 {w_name}深幅回檔（已回吐 {ret:.0f}%，測試 61.8%～78.6% 最後防線）",
+                f"🌊 {w_name}Deep Pullback ({ret:.0f}% retraced, testing 61.8%–78.6% defense)",
+                f"🌊 {w_name}깊은 조정 ({ret:.0f}% 되돌림, 61.8%~78.6% 최후 방어선 시험)",
+            )
             wave_quality = "deep"
         else:
-            wave_stage = f"🌊 剛自 {last_p['label'] or '波段'} 高點小幅拉回（回吐 {ret:.0f}%）"
+            lbl_fb = last_p["label"] or pick(lg, "波段", "swing", "스윙")
+            wave_stage = pick(
+                lg,
+                f"🌊 剛自 {lbl_fb} 高點小幅拉回（回吐 {ret:.0f}%）",
+                f"🌊 Minor Dip from {lbl_fb} High ({ret:.0f}% retraced)",
+                f"🌊 {lbl_fb} 고점 대비 소폭 조정 ({ret:.0f}% 되돌림)",
+            )
             wave_quality = "high"
     else:
-        # 從波段低點往上推進中
         cur_w = 3 if wave_num == 2 else 5 if wave_num == 4 else 1
         if 25 <= ret <= 68:
-            wave_stage = f"🌊 第 {wave_num} 波黃金分割止跌、啟動第 {cur_w} 波上攻（回檔 {ret:.0f}% 後轉強）"
+            wave_stage = pick(
+                lg,
+                f"🌊 第 {wave_num} 波黃金分割止跌、啟動第 {cur_w} 波上攻（回檔 {ret:.0f}% 後轉強）",
+                f"🌊 Wave {wave_num} Fib Support Held → Wave {cur_w} Advancing (turned up after {ret:.0f}% pullback)",
+                f"🌊 {wave_num}파 피보나치 지지 완료 → {cur_w}파 상승 시동 ({ret:.0f}% 되돌림 후 강세 전환)",
+            )
             wave_quality = "sweet_turn"
         elif cur_w == 5 and divergence and divergence["type"] == "bearish":
-            wave_stage = "⚠️ 第 5 波末升段且出現頂背離（切勿追高）"
+            wave_stage = pick(
+                lg,
+                "⚠️ 第 5 波末升段且出現頂背離（切勿追高）",
+                "⚠️ Late Wave 5 with Bearish Divergence (Avoid Chasing Highs)",
+                "⚠️ 5파 말기 + 하락 다이버전스 출현 (추격 매수 주의)",
+            )
             wave_quality = "top_risk"
         else:
-            wave_stage = f"🌊 第 {cur_w} 波多頭推進中"
+            wave_stage = pick(
+                lg,
+                f"🌊 第 {cur_w} 波多頭推進中",
+                f"🌊 Wave {cur_w} Bullish Impulse in Progress",
+                f"🌊 {cur_w}파 상승 추진 중",
+            )
             wave_quality = "impulse"
 
     # 產生給使用者與 AI 分析師閱讀的波浪路徑摘要
     labeled = [p for p in pivots[anchor_k:] if p.get("label")]
-    path_str = " → ".join(f"{p['label']} {p['price']:,.2f}（{p['date']:%m/%d}）" for p in labeled[-6:])
+    lp_paren_l, lp_paren_r = ("（", "）") if lg == "zh" else (" (", ")")
+    path_str = " → ".join(f"{p['label']} {p['price']:,.2f}{lp_paren_l}{p['date']:%m/%d}{lp_paren_r}" for p in labeled[-6:])
     if fib:
-        fib_str = (
-            f"參考波段：{fib['low_label']} {fib['low_price']:,.2f}（{fib['low_date']}）"
-            f" 漲至 {fib['high_label']} {fib['high_price']:,.2f}（{fib['high_date']}，漲幅 +{fib['gain_pct']:.1f}%），"
-            f"目前收盤 {close:,.2f}，相當於回吐這波漲幅的 **{fib['retrace_pct']:.1f}%**。"
-            f"黃金分割支撐：38.2% 在 {fib['zone_382']:,.2f}、50% 在 {fib['zone_500']:,.2f}、61.8% 在 {fib['zone_618']:,.2f}；"
-            f"若守穩再創高，波段延伸目標價：127.2% 在 {fib['target_1272']:,.2f}、161.8% 在 {fib['target_1618']:,.2f}。"
+        fib_str = pick(
+            lg,
+            (
+                f"參考波段：{fib['low_label']} {fib['low_price']:,.2f}（{fib['low_date']}）"
+                f" 漲至 {fib['high_label']} {fib['high_price']:,.2f}（{fib['high_date']}，漲幅 +{fib['gain_pct']:.1f}%），"
+                f"目前收盤 {close:,.2f}，相當於回吐這波漲幅的 **{fib['retrace_pct']:.1f}%**。"
+                f"黃金分割支撐：38.2% 在 {fib['zone_382']:,.2f}、50% 在 {fib['zone_500']:,.2f}、61.8% 在 {fib['zone_618']:,.2f}；"
+                f"若守穩再創高，波段延伸目標價：127.2% 在 {fib['target_1272']:,.2f}、161.8% 在 {fib['target_1618']:,.2f}。"
+            ),
+            (
+                f"Reference swing: {fib['low_label']} {fib['low_price']:,.2f} ({fib['low_date']})"
+                f" → {fib['high_label']} {fib['high_price']:,.2f} ({fib['high_date']}, +{fib['gain_pct']:.1f}%). "
+                f"Current close {close:,.2f} has retraced **{fib['retrace_pct']:.1f}%** of that advance. "
+                f"Fibonacci supports: 38.2% at {fib['zone_382']:,.2f}, 50% at {fib['zone_500']:,.2f}, 61.8% at {fib['zone_618']:,.2f}; "
+                f"upside extension targets on new highs: 127.2% at {fib['target_1272']:,.2f}, 161.8% at {fib['target_1618']:,.2f}."
+            ),
+            (
+                f"기준 파동: {fib['low_label']} {fib['low_price']:,.2f} ({fib['low_date']})"
+                f" → {fib['high_label']} {fib['high_price']:,.2f} ({fib['high_date']}, +{fib['gain_pct']:.1f}% 상승). "
+                f"현재 종가 {close:,.2f} 기준 상승분의 **{fib['retrace_pct']:.1f}%** 되돌림 위치입니다. "
+                f"피보나치 지지선: 38.2% {fib['zone_382']:,.2f}, 50% {fib['zone_500']:,.2f}, 61.8% {fib['zone_618']:,.2f} / "
+                f"전고점 돌파 시 확장 목표가: 127.2% {fib['target_1272']:,.2f}, 161.8% {fib['target_1618']:,.2f}."
+            ),
         )
     else:
-        fib_str = "目前無明確單一上漲波段可供計算黃金分割。"
+        fib_str = pick(
+            lg,
+            "目前無明確單一上漲波段可供計算黃金分割。",
+            "No clear upward swing available to calculate Fibonacci levels.",
+            "현재 피보나치 비율을 산출할 뚜렷한 상승 파동이 없습니다.",
+        )
 
     return {
         "pivots": pivots,

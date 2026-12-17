@@ -128,11 +128,14 @@ NAME_MAP: dict[str, str] = {
     "GLD": "黃金 ETF",
 }
 
+from i18n import EXTRA_SEARCH_ALIASES, STOCK_NAMES_EN, STOCK_NAMES_KO, norm_lang, pick
+
 # 中文名稱 → 代號（「台積電」對應台股 2330，不是 ADR；Google 對應 GOOGL）
 ALIASES: dict[str, str] = {
     name: code for code, name in NAME_MAP.items() if code not in ("TSM", "GOOG")
 }
 ALIASES.update({"谷歌": "GOOGL", "臉書": "META", "巴菲特": "BRK-B", "美股大盤": "SPY", "那斯達克": "QQQ"})
+ALIASES.update(EXTRA_SEARCH_ALIASES)
 
 MAX_YEARS = 15  # 最多保留 15 年資料（回測用）
 TW_NAMES_FILE = CACHE_DIR / "tw_names.json"  # 由 scanner.fetch_quotes 從證交所／櫃買清單產生
@@ -168,7 +171,7 @@ def parse_inputs(raw: str) -> list[str]:
 def _candidates(user_input: str) -> list[str]:
     """把使用者輸入轉成可能的 Yahoo Finance 代號。"""
     s = user_input.strip()
-    s = ALIASES.get(s, s)
+    s = ALIASES.get(s, ALIASES.get(s.upper(), s))
     if not s.isascii():  # 中文名稱：查全部上市櫃清單
         for code, (name, mkt) in tw_names().items():
             if name == s:
@@ -187,19 +190,53 @@ def _candidates(user_input: str) -> list[str]:
     return [s]  # 美股或其他
 
 
-def display_name(ticker: str) -> str:
+def short_stock_label(code: str, lang: str = "zh", fallback_name: str = "") -> str:
+    """不發網路請求的快速股名查詢（供批次掃描、快選按鈕與盤中巡邏使用）。"""
+    lg = norm_lang(lang)
+    c = code.split(".")[0]
+    if lg == "en":
+        if c in STOCK_NAMES_EN:
+            return STOCK_NAMES_EN[c]
+        return fallback_name or NAME_MAP.get(c) or (tw_names().get(c) or [c])[0]
+    if lg == "ko":
+        if c in STOCK_NAMES_KO:
+            return STOCK_NAMES_KO[c]
+        if c in STOCK_NAMES_EN:
+            return STOCK_NAMES_EN[c]
+        return fallback_name or NAME_MAP.get(c) or (tw_names().get(c) or [c])[0]
+    if c in NAME_MAP:
+        return NAME_MAP[c]
+    if c in tw_names():
+        return tw_names()[c][0]
+    return fallback_name or c
+
+
+def display_name(ticker: str, lang: str = "zh") -> str:
+    lg = norm_lang(lang)
     code = ticker.split(".")[0]
-    if code in NAME_MAP:
-        return f"{NAME_MAP[code]}（{code}）"
-    if code in tw_names():
-        return f"{tw_names()[code][0]}（{code}）"
+    if lg == "zh":
+        if code in NAME_MAP:
+            return f"{NAME_MAP[code]}（{code}）"
+        if code in tw_names():
+            return f"{tw_names()[code][0]}（{code}）"
+    elif lg == "en":
+        if code in STOCK_NAMES_EN:
+            return f"{STOCK_NAMES_EN[code]} ({code})"
+    elif lg == "ko":
+        if code in STOCK_NAMES_KO:
+            return f"{STOCK_NAMES_KO[code]} ({code})"
+        if code in STOCK_NAMES_EN:
+            return f"{STOCK_NAMES_EN[code]} ({code})"
     try:
         info = yf.Ticker(ticker).get_info()
         short = info.get("shortName") or info.get("longName")
         if short:
-            return f"{short}（{code}）"
+            return f"{short}（{code}）" if lg == "zh" else f"{short} ({code})"
     except Exception:
         pass
+    if code in tw_names():
+        nm = tw_names()[code][0]
+        return f"{nm}（{code}）" if lg == "zh" else f"{nm} ({code})"
     return code
 
 
