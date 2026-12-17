@@ -12,6 +12,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from i18n import norm_lang, pick
+
 MIN_REVERSAL = 10  # 止跌訊號至少要有 10 分才解鎖買進訊號
 NO_REVERSAL_CAP = 60  # 未止跌時的總分上限
 
@@ -22,6 +24,32 @@ LABELS = [
     ("avoid", "⛔ 暫不建議進場", "趨勢偏弱、浪型破壞或高檔過熱，風險較高"),
 ]
 WAIT_LABEL = ("wait", "👀 列入觀察", "已進入黃金分割回檔/超賣區，但尚未出現止跌訊號，等止跌再進場")
+
+LABELS_I18N: dict[str, tuple[list[tuple[str, str, str]], tuple[str, str, str]]] = {
+    "zh": (LABELS, WAIT_LABEL),
+    "en": (
+        [
+            ("buy", "✅ Buy Criteria Met", "Fibonacci pullback stabilized with reversal signals; consider scaling in"),
+            ("light", "🟡 Scale In Lightly", "Near buy setup; consider a starter position or wait for stronger turn"),
+            ("neutral", "⏸️ Neutral / Hold", "No clear statistical edge right now; keep monitoring"),
+            ("avoid", "⛔ Avoid Entry", "Weak trend, broken wave structure, or short-term overheated"),
+        ],
+        ("wait", "👀 Watchlist (Wait)", "In Fibonacci pullback / oversold zone, but no stabilization yet—wait for turn"),
+    ),
+    "ko": (
+        [
+            ("buy", "✅ 매수 조건 충족", "피보나치 조정 후 하락 진정·반등 신호 출현, 분할 매수 고려"),
+            ("light", "🟡 소량 분할 접근", "조건 근접, 소량 정찰병 진입 또는 추가 강세 확인 대기"),
+            ("neutral", "⏸️ 중립 관망", "현재 뚜렷한 우위 없음, 지속 관찰 권장"),
+            ("avoid", "⛔ 진입 보류", "추세 약화·파동 훼손 또는 단기 과열로 리스크 높음"),
+        ],
+        ("wait", "👀 관심 관찰 (진정 대기)", "피보나치 되돌림·과매도 구간 진입, 하락 진정 신호 확인 후 진입"),
+    ),
+}
+
+
+def get_labels(lang: str = "zh") -> tuple[list[tuple[str, str, str]], tuple[str, str, str]]:
+    return LABELS_I18N[norm_lang(lang)]
 
 
 # ---------------------------------------------------------------------------
@@ -159,16 +187,17 @@ def score_frame(d: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def label_for(score: float, threshold: float, reversal: float | None = None) -> tuple[str, str, str]:
+def label_for(score: float, threshold: float, reversal: float | None = None, lang: str = "zh") -> tuple[str, str, str]:
+    labels, wait_label = get_labels(lang)
     if score >= threshold:
-        return LABELS[0]
+        return labels[0]
     if score >= threshold - 15:
         if reversal is not None and reversal < MIN_REVERSAL:
-            return WAIT_LABEL
-        return LABELS[1]
+            return wait_label
+        return labels[1]
     if score >= threshold - 30:
-        return LABELS[2]
-    return LABELS[3]
+        return labels[2]
+    return labels[3]
 
 
 # ---------------------------------------------------------------------------
@@ -178,63 +207,172 @@ def _pct(x: float) -> str:
     return f"{x * 100:+.1f}%"
 
 
-def explain(d: pd.DataFrame, comp: pd.DataFrame) -> dict:
+def explain(d: pd.DataFrame, comp: pd.DataFrame, lang: str = "zh") -> dict:
     """針對最新一天，產生情境判斷與每個面向的白話說明。"""
+    lg = norm_lang(lang)
     row, s = d.iloc[-1], comp.iloc[-1]
     c = row["Close"]
-    long_name = "年線" if pd.notna(row["MA240"]) else "半年線（年線資料不足）"
+    has_240 = pd.notna(row["MA240"])
+    long_name = pick(
+        lg,
+        "年線" if has_240 else "半年線（年線資料不足）",
+        "240MA" if has_240 else "120MA (240MA insufficient)",
+        "240일선" if has_240 else "120일선 (240일 데이터 부족)",
+    )
     up = row["LongMA_slope"] > 0
+    above_long = c > row["LongMA"]
+    ma60_above = row["MA60"] > row["LongMA"]
 
     trend_txt = [
-        f"{long_name}{'向上 ↑' if up else '向下 ↓'}（近 20 日 {_pct(row['LongMA_slope'])}）",
-        f"股價{'在' if c > row['LongMA'] else '跌破'}{long_name}之{'上' if c > row['LongMA'] else '下'}"
-        f"（距離 {_pct(c / row['LongMA'] - 1)}）",
-        f"季線{'高於' if row['MA60'] > row['LongMA'] else '低於'}{long_name}",
+        pick(
+            lg,
+            f"{long_name}{'向上 ↑' if up else '向下 ↓'}（近 20 日 {_pct(row['LongMA_slope'])}）",
+            f"{long_name} {'rising ↑' if up else 'falling ↓'} (20d {_pct(row['LongMA_slope'])})",
+            f"{long_name} {'우상향 ↑' if up else '우하향 ↓'} (최근 20일 {_pct(row['LongMA_slope'])})",
+        ),
+        pick(
+            lg,
+            f"股價{'在' if above_long else '跌破'}{long_name}之{'上' if above_long else '下'}（距離 {_pct(c / row['LongMA'] - 1)}）",
+            f"Price {'above' if above_long else 'below'} {long_name} ({_pct(c / row['LongMA'] - 1)})",
+            f"주가 {long_name} {'상회' if above_long else '하회'} (괴리 {_pct(c / row['LongMA'] - 1)})",
+        ),
+        pick(
+            lg,
+            f"季線{'高於' if ma60_above else '低於'}{long_name}",
+            f"60MA {'above' if ma60_above else 'below'} {long_name}",
+            f"60일선이 {long_name}보다 {'높음' if ma60_above else '낮음'}",
+        ),
     ]
     fib_r = row.get("FibRetrace", np.nan)
-    fib_note = f"波段回撤 {fib_r * 100:.0f}%（黃金分割 38.2%～61.8% 最理想）" if pd.notna(fib_r) else ""
+    fib_note = (
+        pick(
+            lg,
+            f"波段回撤 {fib_r * 100:.0f}%（黃金分割 38.2%～61.8% 最理想）",
+            f"Swing retracement {fib_r * 100:.0f}% (38.2%–61.8% Fib zone ideal)",
+            f"스윙 되돌림 {fib_r * 100:.0f}% (피보나치 38.2%~61.8% 구간 최적)",
+        )
+        if pd.notna(fib_r)
+        else ""
+    )
     pullback_txt = [
-        f"距離一年內高點 {_pct(row['Drawdown'])}",
+        pick(
+            lg,
+            f"距離一年內高點 {_pct(row['Drawdown'])}",
+            f"From 52-week high: {_pct(row['Drawdown'])}",
+            f"1년 최고점 대비 {_pct(row['Drawdown'])}",
+        ),
         *([fib_note] if fib_note else []),
     ]
     oversold_txt = [
-        f"目前 RSI = {row['RSI']:.0f}（近 10 日最低 {row['RSI_min10']:.0f}；30 以下超賣）",
-        f"季線乖離率 {_pct(row['Bias60'])}（近 10 日最深 {_pct(row['Bias60_min10'])}）",
+        pick(
+            lg,
+            f"目前 RSI = {row['RSI']:.0f}（近 10 日最低 {row['RSI_min10']:.0f}；30 以下超賣）",
+            f"Current RSI = {row['RSI']:.0f} (10d low {row['RSI_min10']:.0f}; <30 oversold)",
+            f"현재 RSI = {row['RSI']:.0f} (최근 10일 최저 {row['RSI_min10']:.0f}; 30 이하 과매도)",
+        ),
+        pick(
+            lg,
+            f"季線乖離率 {_pct(row['Bias60'])}（近 10 日最深 {_pct(row['Bias60_min10'])}）",
+            f"60MA bias {_pct(row['Bias60'])} (10d deepest {_pct(row['Bias60_min10'])})",
+            f"60일선 이격도 {_pct(row['Bias60'])} (최근 10일 최저 {_pct(row['Bias60_min10'])})",
+        ),
     ]
+    macd_up = row["MACD_hist"] > d["MACD_hist"].iloc[-4]
+    up5 = c > d["Close"].iloc[-6]
     reversal_txt = [
-        f"股價{'已站上月線 ✅' if c > row['MA20'] else '已站上10日線' if c > row['MA10'] else '仍在月線與10日線之下'}",
-        f"MACD 柱狀體{'改善中 ↑' if row['MACD_hist'] > d['MACD_hist'].iloc[-4] else '仍在轉弱 ↓'}",
-        f"近 5 日股價{'上漲' if c > d['Close'].iloc[-6] else '下跌'}",
+        pick(
+            lg,
+            f"股價{'已站上月線 ✅' if c > row['MA20'] else '已站上10日線' if c > row['MA10'] else '仍在月線與10日線之下'}",
+            f"Price {'reclaimed 20MA ✅' if c > row['MA20'] else 'reclaimed 10MA' if c > row['MA10'] else 'still below 10MA & 20MA'}",
+            f"주가 {'20일선 회복 ✅' if c > row['MA20'] else '10일선 회복' if c > row['MA10'] else '10일선·20일선 하회 중'}",
+        ),
+        pick(
+            lg,
+            f"MACD 柱狀體{'改善中 ↑' if macd_up else '仍在轉弱 ↓'}",
+            f"MACD histogram {'improving ↑' if macd_up else 'still weakening ↓'}",
+            f"MACD 히스토그램 {'개선 중 ↑' if macd_up else '약세 지속 ↓'}",
+        ),
+        pick(
+            lg,
+            f"近 5 日股價{'上漲' if up5 else '下跌'}",
+            f"5-day price change: {'up' if up5 else 'down'}",
+            f"최근 5일 주가 {'상승' if up5 else '하락'}",
+        ),
     ]
     penalty_txt = []
     if s.get("capped", 0) > 0:
         penalty_txt.append(
-            f"🛑 尚未出現止跌訊號（止跌分數 {s['reversal']:.0f} < {MIN_REVERSAL}），"
-            f"總分上限 {NO_REVERSAL_CAP} 分，避免接到還在下跌的刀子"
+            pick(
+                lg,
+                f"🛑 尚未出現止跌訊號（止跌分數 {s['reversal']:.0f} < {MIN_REVERSAL}），總分上限 {NO_REVERSAL_CAP} 分，避免接到還在下跌的刀子",
+                f"🛑 No stabilization signal yet (reversal {s['reversal']:.0f} < {MIN_REVERSAL}); total score capped at {NO_REVERSAL_CAP} to avoid catching a falling knife",
+                f"🛑 아직 하락 진정 신호 미출현(반등 점수 {s['reversal']:.0f} < {MIN_REVERSAL}), 떨어지는 칼날 방지를 위해 총점 상한 {NO_REVERSAL_CAP}점 제한",
+            )
         )
     if row["RSI"] > 75 and row["Bias60"] > 0.15:
-        penalty_txt.append("⚠️ 短線過熱（RSI > 75 且季線乖離 > 15%），扣 10 分")
+        penalty_txt.append(
+            pick(
+                lg,
+                "⚠️ 短線過熱（RSI > 75 且季線乖離 > 15%），扣 10 分",
+                "⚠️ Short-term overheated (RSI > 75 & 60MA bias > 15%), −10 pts",
+                "⚠️ 단기 과열(RSI > 75 및 60일선 이격 > 15%), 10점 감점",
+            )
+        )
     if row["Vol20"] > row["Vol252"] * 1.5:
         penalty_txt.append(
-            f"⚠️ 近期波動劇烈（近 20 日年化波動 {row['Vol20']:.0%}，"
-            f"是平常的 {row['Vol20'] / row['Vol252']:.1f} 倍），扣 5 分，建議分批"
+            pick(
+                lg,
+                f"⚠️ 近期波動劇烈（近 20 日年化波動 {row['Vol20']:.0%}，是平常的 {row['Vol20'] / row['Vol252']:.1f} 倍），扣 5 分，建議分批",
+                f"⚠️ Elevated volatility (20d annualized vol {row['Vol20']:.0%}, {row['Vol20'] / row['Vol252']:.1f}x normal), −5 pts; scale in gradually",
+                f"⚠️ 최근 변동성 확대(20일 연환산 변동성 {row['Vol20']:.0%}, 평소의 {row['Vol20'] / row['Vol252']:.1f}배), 5점 감점·분할 접근 권장",
+            )
         )
 
     trend_ok = s["trend"] >= 15
     in_pullback = (row["Drawdown"] <= -0.06) or (0.25 <= fib_r <= 0.75)
     reversing = s["reversal"] >= MIN_REVERSAL
     if trend_ok and in_pullback and reversing:
-        scenario = "📗 長多黃金分割回檔、出現止跌轉強：最符合本模型的買點型態"
+        scenario = pick(
+            lg,
+            "📗 長多黃金分割回檔、出現止跌轉強：最符合本模型的買點型態",
+            "📗 Secular uptrend + Fibonacci pullback + stabilization turn: textbook pullback buy setup",
+            "📗 장기 상승 추세 + 피보나치 되돌림 후 반등 전환: 본 모델에 가장 부합하는 눌림목 매수 패턴",
+        )
     elif trend_ok and in_pullback:
-        scenario = "📙 長多回檔進入觀察區、尚未止跌：等止跌訊號出現再進場"
+        scenario = pick(
+            lg,
+            "📙 長多回檔進入觀察區、尚未止跌：等止跌訊號出現再進場",
+            "📙 Uptrend pullback in watch zone, not yet stabilized: wait for reversal confirmation",
+            "📙 장기 상승 중 관찰 구간 진입, 아직 하락 진정 전: 반등 신호 확인 후 진입 권장",
+        )
     elif trend_ok and row["RSI"] > 70:
-        scenario = "📕 多頭但短線過熱：留意第 5 波末升段風險，等拉回"
+        scenario = pick(
+            lg,
+            "📕 多頭但短線過熱：留意第 5 波末升段風險，等拉回",
+            "📕 Uptrend but short-term overbought: watch for Wave 5 exhaustion risk, wait for dip",
+            "📕 상승 추세이나 단기 과열: 5파 말기 과열 리스크 유의, 조정 대기",
+        )
     elif trend_ok:
-        scenario = "📘 多頭延續中：趨勢健康，但尚未拉回到便宜區間"
+        scenario = pick(
+            lg,
+            "📘 多頭延續中：趨勢健康，但尚未拉回到便宜區間",
+            "📘 Uptrend continuing: healthy trend, not yet pulled back to value zone",
+            "📘 상승 추세 지속 중: 추세는 견조하나 아직 할인 구간까지 조정되지 않음",
+        )
     elif row["Drawdown"] <= -0.20:
-        scenario = "📓 趨勢轉弱、處於修正浪：等待底部背離或重新站回均線"
+        scenario = pick(
+            lg,
+            "📓 趨勢轉弱、處於修正浪：等待底部背離或重新站回均線",
+            "📓 Weakened trend in corrective wave: wait for bullish divergence or MA reclaim",
+            "📓 추세 약화·조정파 진행 중: 바닥 다이버전스 또는 주요 이평선 회복 대기",
+        )
     else:
-        scenario = "📒 盤整或偏弱：方向不明確，建議觀望"
+        scenario = pick(
+            lg,
+            "📒 盤整或偏弱：方向不明確，建議觀望",
+            "📒 Range-bound or soft: unclear direction, stay on sidelines",
+            "📒 박스권 또는 약보합: 방향성 불투명, 관망 권장",
+        )
 
     return {
         "scenario": scenario,

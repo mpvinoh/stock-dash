@@ -17,7 +17,8 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-from data import NAME_MAP, tw_names
+from data import short_stock_label
+from i18n import norm_lang, pick
 from sources import is_taiwan
 
 # 4 段互動個性與自動巡邏頻率
@@ -60,6 +61,63 @@ PROFILES: dict[str, dict] = {
     },
 }
 
+PROFILES_I18N: dict[str, dict[str, dict[str, str]]] = {
+    "en": {
+        "enthusiastic": {
+            "label": "🔥 Enthusiastic",
+            "desc": "Scans every 5 min · Alerts eagerly on early volume or near-breakouts",
+            "tone": "Energetic, friendly trading buddy (1–2 emojis max); end with a light, specific question inviting interaction (e.g. checking the chart or comparing risk).",
+        },
+        "normal": {
+            "label": "🙂 Normal",
+            "desc": "Scans every 15 min · Alerts on clear volume ignition or 20d breakouts (Recommended)",
+            "tone": "Warm, crisp, professional market desk commentator; briefly explain why it's notable and offer one calm next step.",
+        },
+        "calm": {
+            "label": "🧘 Calm",
+            "desc": "Scans every 30 min · Major high-volume breakouts or watchlist risk alerts only",
+            "tone": "Measured, senior risk advisor; concise and restrained, stating only key breakouts or stop-loss alerts without hype.",
+        },
+        "off": {
+            "label": "🔇 Off",
+            "desc": "Auto-patrol disabled (zero background calls & 0 tokens)",
+            "tone": "Objective and concise.",
+        },
+    },
+    "ko": {
+        "enthusiastic": {
+            "label": "🔥 적극·열정",
+            "desc": "5분마다 순찰 · 거래량 유입이나 돌파 임박 시 발 빠르게 알림",
+            "tone": "활기차고 친근한 트레이딩 파트너 톤(이모지 1~2개 활용), 마지막에 차트를 확인해볼지 리스크를 점검할지 가벼운 질문을 던져주세요.",
+        },
+        "normal": {
+            "label": "🙂 보통",
+            "desc": "15분마다 순찰 · 뚜렷한 거래량 점화 또는 전고점 돌파 시 알림 (추천)",
+            "tone": "친절하고 핵심이 명확한 장중 캐스터 톤으로 주목 이유와 차분한 다음 행동 제안을 짧게 덧붙여주세요.",
+        },
+        "calm": {
+            "label": "🧘 침착",
+            "desc": "30분마다 순찰 · 주요 대량 돌파 또는 관심종목 리스크 경고만 알림",
+            "tone": "차분하고 냉정한 시니어 리스크 자문가 톤으로 추격 매수를 부추기지 않고 핵심 돌파·손절 라인만 간결히 전달하세요.",
+        },
+        "off": {
+            "label": "🔇 알림 끄기",
+            "desc": "자동 순찰 비활성화 (백그라운드 호출 및 토큰 소모 0)",
+            "tone": "객관적이고 간결한 어조.",
+        },
+    },
+}
+
+
+def profile_info(profile_key: str, lang: str = "zh") -> dict:
+    base = dict(PROFILES.get(profile_key, PROFILES["normal"]))
+    lg = norm_lang(lang)
+    if lg in PROFILES_I18N:
+        key = profile_key if profile_key in PROFILES else "normal"
+        base.update(PROFILES_I18N[lg][key])
+    return base
+
+
 # 精選高流動性熱門巡邏池（各約 25 檔，一次批次下載只要 3–5 秒）
 HOT_TW = [
     "2330.TW", "2317.TW", "2454.TW", "2308.TW", "2382.TW",
@@ -77,8 +135,9 @@ HOT_US = [
 ]
 
 
-def market_status_now() -> dict:
+def market_status_now(lang: str = "zh") -> dict:
     """判斷目前台股與美股是否正處於盤中交易時段，並計算已開盤時間比例（供預估量使用）。"""
+    lg = norm_lang(lang)
     now_tw = dt.datetime.now(ZoneInfo("Asia/Taipei"))
     now_us = dt.datetime.now(ZoneInfo("America/New_York"))
 
@@ -97,13 +156,18 @@ def market_status_now() -> dict:
             us_frac = float(np.clip((mins - (9 * 60 + 30)) / 390.0, 0.15, 1.0))
 
     if tw_open and us_open:
-        label = "🟢 台美股皆盤中"
+        label = pick(lg, "🟢 台美股皆盤中", "🟢 TW & US Markets Open", "🟢 대만·미국 모두 장중")
     elif tw_open:
-        label = f"🟢 台股盤中（{now_tw:%H:%M}）"
+        label = pick(lg, f"🟢 台股盤中（{now_tw:%H:%M}）", f"🟢 TW Market Open ({now_tw:%H:%M} TST)", f"🟢 대만 장중 ({now_tw:%H:%M} 타이베이)")
     elif us_open:
-        label = f"🟢 美股盤中（美東 {now_us:%H:%M}）"
+        label = pick(lg, f"🟢 美股盤中（美東 {now_us:%H:%M}）", f"🟢 US Market Open ({now_us:%H:%M} ET)", f"🟢 미국 장중 (미동부 {now_us:%H:%M})")
     else:
-        label = f"🌙 目前非交易時段（台北 {now_tw:%H:%M}）"
+        label = pick(
+            lg,
+            f"🌙 目前非交易時段（台北 {now_tw:%H:%M}）",
+            f"🌙 Markets Closed (Taipei {now_tw:%H:%M})",
+            f"🌙 현재 장외 시간 (타이베이 {now_tw:%H:%M})",
+        )
 
     return {
         "tw_open": tw_open,
@@ -118,14 +182,13 @@ def market_status_now() -> dict:
     }
 
 
-def _short_name(ticker: str) -> str:
+def _short_name(ticker: str, lang: str = "zh") -> str:
+    lg = norm_lang(lang)
     code = ticker.split(".")[0]
-    if code in NAME_MAP:
-        return f"{NAME_MAP[code]}（{code}）"
-    tw = tw_names().get(code)
-    if tw:
-        return f"{tw[0]}（{code}）"
-    return code
+    nm = short_stock_label(code, lang=lg)
+    if nm == code:
+        return code
+    return f"{nm}（{code}）" if lg == "zh" else f"{nm} ({code})"
 
 
 def _batch_download(tickers: list[str]) -> dict[str, pd.DataFrame]:
@@ -156,13 +219,12 @@ def scan_live_pulse(
     watch_tickers: list[str],
     profile_key: str = "normal",
     scope: str = "auto",
+    lang: str = "zh",
 ) -> dict:
-    """執行一次 0-Token 盤中／最新盤面異動巡邏，回傳排序後的前幾筆異動事件。
-
-    scope: 'auto'（盤中優先掃開盤中的市場；休市時台美熱門一起掃）、'tw'、'us'、'all'
-    """
+    """執行一次 0-Token 盤中／最新盤面異動巡邏，回傳排序後的前幾筆異動事件。"""
+    lg = norm_lang(lang)
     prof = PROFILES.get(profile_key, PROFILES["normal"])
-    st = market_status_now()
+    st = market_status_now(lang=lg)
     watch_set = set(watch_tickers)
 
     pool = list(watch_tickers)
@@ -194,7 +256,6 @@ def scan_live_pulse(
         if vol_ma20 <= 0:
             continue
 
-        # 若該市場正處於盤中且最後一根 K 是今天，依開盤時間比例推估全天成交量
         last_dt = df.index[-1].date()
         is_today_bar = (is_tw and st["tw_open"] and last_dt == st["tw_date"]) or (
             (not is_tw) and st["us_open"] and last_dt == st["us_date"]
@@ -209,7 +270,7 @@ def scan_live_pulse(
         ma20 = float(np.mean(c[-20:]))
         ma60 = float(np.mean(c[-60:])) if len(c) >= 60 else ma20
         prev_hi20 = float(np.max(h[-21:-1]))
-        dist_hi20 = close / prev_hi20 - 1  # >=0 代表突破 20 日高
+        dist_hi20 = close / prev_hi20 - 1
         in_watch = t in watch_set
 
         tags: list[str] = []
@@ -218,69 +279,105 @@ def scan_live_pulse(
 
         # 1. 疑似大資金放量點火
         if close > opn and body_ratio >= 0.45 and vol_ratio >= prof["vol_min"] and ret >= prof["ret_min"]:
-            tags.append("🔥 疑似大資金放量點火")
+            tags.append(pick(lg, "🔥 疑似大資金放量點火", "🔥 High-Volume Ignition", "🔥 대량 거래량 점화 포착"))
             prio += 5
-            detail_parts.append(f"{'預估' if is_today_bar else ''}量能放大至均量 {vol_ratio:.1f} 倍、帶量收紅 {ret * 100:+.1f}%")
+            detail_parts.append(
+                pick(
+                    lg,
+                    f"{'預估' if is_today_bar else ''}量能放大至均量 {vol_ratio:.1f} 倍、帶量收紅 {ret * 100:+.1f}%",
+                    f"{'Est. ' if is_today_bar else ''}volume surged to {vol_ratio:.1f}x 20d avg, strong green {ret * 100:+.1f}%",
+                    f"{'예상 ' if is_today_bar else ''}거래량이 평균의 {vol_ratio:.1f}배 확대, 양봉 {ret * 100:+.1f}%",
+                )
+            )
 
         # 2. 趨勢突破確立（站上 20 日新高）
         if dist_hi20 >= 0 and close > opn and vol_ratio >= 1.25 and close > ma60:
-            tags.append("🚀 突破20日新高")
+            tags.append(pick(lg, "🚀 突破20日新高", "🚀 20-Day High Breakout", "🚀 20일 신고가 돌파"))
             prio += 4
-            detail_parts.append(f"站上近20日高點 {prev_hi20:,.2f}（量比 {vol_ratio:.1f} 倍）")
+            detail_parts.append(
+                pick(
+                    lg,
+                    f"站上近20日高點 {prev_hi20:,.2f}（量比 {vol_ratio:.1f} 倍）",
+                    f"Cleared 20d high {prev_hi20:,.2f} (vol {vol_ratio:.1f}x)",
+                    f"최근 20일 고점 {prev_hi20:,.2f} 돌파 (거래량 {vol_ratio:.1f}배)",
+                )
+            )
         # 3. 蓄勢逼近突破（距離 20 日高很近且多頭排列）
         elif -prof["near_pct"] <= dist_hi20 < 0 and close >= ma20 and close > ma60 and vol_ratio >= 1.15 and ret > 0:
-            tags.append("👀 逼近前高準備啟動")
+            tags.append(pick(lg, "👀 逼近前高準備啟動", "👀 Near 20d High Breakout", "👀 전고점 돌파 임박"))
             prio += 3
-            detail_parts.append(f"距20日高點 {prev_hi20:,.2f} 僅差 {abs(dist_hi20) * 100:.1f}%，量比 {vol_ratio:.1f} 倍")
+            detail_parts.append(
+                pick(
+                    lg,
+                    f"距20日高點 {prev_hi20:,.2f} 僅差 {abs(dist_hi20) * 100:.1f}%，量比 {vol_ratio:.1f} 倍",
+                    f"Only {abs(dist_hi20) * 100:.1f}% shy of 20d high {prev_hi20:,.2f}, vol {vol_ratio:.1f}x",
+                    f"20일 고점({prev_hi20:,.2f})까지 불과 {abs(dist_hi20) * 100:.1f}% 차이, 거래량 {vol_ratio:.1f}배",
+                )
+            )
 
         # 4. 長多拉回止跌轉強（積極／普通模式才主動提）
         if not tags and profile_key in ("enthusiastic", "normal"):
             dd20 = close / prev_hi20 - 1
             if close > ma60 and -0.15 <= dd20 <= -0.05 and close > opn and close > ma10 and ret >= 0.015 and vol_ratio >= 1.1:
-                tags.append("🎯 回檔轉強跡象")
+                tags.append(pick(lg, "🎯 回檔轉強跡象", "🎯 Pullback Reversal Turn", "🎯 눌림목 반등 징후"))
                 prio += 2
-                detail_parts.append(f"守在季線之上回檔後收紅 {ret * 100:+.1f}%，站回10日線")
+                detail_parts.append(
+                    pick(
+                        lg,
+                        f"守在季線之上回檔後收紅 {ret * 100:+.1f}%，站回10日線",
+                        f"Held above 60MA on dip, bounced {ret * 100:+.1f}% reclaiming 10MA",
+                        f"60일선 위 조정 후 {ret * 100:+.1f}% 반등하며 10일선 회복",
+                    )
+                )
 
         # 5. 觀察名單風險警訊（放量重挫或跌破月線）
         if in_watch and ret <= -0.03 and vol_ratio >= 1.4:
-            tags.append("⚠️ 帶量急跌警戒")
+            tags.append(pick(lg, "⚠️ 帶量急跌警戒", "⚠️ Heavy-Volume Drop Alert", "⚠️ 대량 급락 경계"))
             prio += 5
-            detail_parts.append(f"跌幅 {ret * 100:+.1f}% 且量比 {vol_ratio:.1f} 倍，留意停損防線")
+            detail_parts.append(
+                pick(
+                    lg,
+                    f"跌幅 {ret * 100:+.1f}% 且量比 {vol_ratio:.1f} 倍，留意停損防線",
+                    f"Down {ret * 100:+.1f}% on {vol_ratio:.1f}x volume—check stop-loss defense",
+                    f"{ret * 100:+.1f}% 하락 및 거래량 {vol_ratio:.1f}배 — 손절 방어선 점검 필요",
+                )
+            )
 
         if not tags:
             continue
         if in_watch:
-            prio += 2  # 觀察名單標的優先排前面
+            prio += 2
 
         code = t.split(".")[0]
+        tag_sep = pick(lg, "・", " · ", " · ")
+        det_sep = pick(lg, "；", "; ", "; ")
         events.append({
             "ticker": t,
             "code": code,
-            "name": _short_name(t),
+            "name": _short_name(t, lang=lg),
             "market": "tw" if is_tw else "us",
             "flag": "🇹🇼" if is_tw else "🇺🇸",
             "in_watch": in_watch,
             "tags": tags,
-            "tag_str": "・".join(tags[:2]),
+            "tag_str": tag_sep.join(tags[:2]),
             "close": round(close, 2),
             "ret_pct": round(ret * 100, 2),
             "vol_ratio": round(vol_ratio, 2),
             "prev_hi20": round(prev_hi20, 2),
             "is_intraday": is_today_bar,
             "date": f"{df.index[-1]:%Y-%m-%d}",
-            "detail": "；".join(detail_parts),
+            "detail": det_sep.join(detail_parts),
             "prio": prio,
         })
 
     events.sort(key=lambda x: (x["prio"], x["vol_ratio"], x["ret_pct"]), reverse=True)
     top = events[:5]
 
-    # 產生指紋（用於快取：同一組異動與等級不重複消耗 AI Token）
     sig_raw = json.dumps(
-        [(e["ticker"], e["tag_str"], round(e["ret_pct"], 0), round(e["vol_ratio"], 1)) for e in top],
+        [(e["ticker"], round(e["ret_pct"], 0), round(e["vol_ratio"], 1)) for e in top],
         ensure_ascii=False,
     )
-    sig = hashlib.md5(f"{profile_key}:{sig_raw}".encode()).hexdigest()[:12]
+    sig = hashlib.md5(f"{lg}:{profile_key}:{sig_raw}".encode()).hexdigest()[:12]
 
     return {
         "status": st,

@@ -18,7 +18,8 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-from data import CACHE_DIR, NAME_MAP
+from data import CACHE_DIR, NAME_MAP, short_stock_label
+from i18n import norm_lang, pick
 from keybar import analyze_keybars
 from model import add_indicators, label_for, score_frame
 from waves import analyze_waves
@@ -149,20 +150,21 @@ def _patch(df: pd.DataFrame, q: pd.Series) -> pd.DataFrame:
     return pd.concat([df, bar])
 
 
-def _evaluate_one(df: pd.DataFrame, code: str, name: str, turnover_yi: float, threshold: int) -> dict | None:
+def _evaluate_one(df: pd.DataFrame, code: str, name: str, turnover_yi: float, threshold: int, lang: str = "zh") -> dict | None:
     """用同一套規則評估單一標的（台股／美股共用）。"""
+    lg = norm_lang(lang)
     if df is None or len(df) < 260:
         return None
     try:
         d = add_indicators(df)
         tech = score_frame(d)
-        waves = analyze_waves(d, lookback=250)
-        kb = analyze_keybars(d, waves, with_bt=False)
+        waves = analyze_waves(d, lookback=250, lang=lg)
+        kb = analyze_keybars(d, waves, with_bt=False, lang=lg)
     except Exception:
         return None
     mid, lng = kb["mid"], kb["long"]
     s = tech["score"].iloc[-1]
-    lab = label_for(s, threshold, tech["reversal"].iloc[-1]) if pd.notna(s) else None
+    lab = label_for(s, threshold, tech["reversal"].iloc[-1], lang=lg) if pd.notna(s) else None
     pull = bool(lab and lab[0] == "buy")
     signals, prio = [], 0
     if lng["code"] in PRIORITY:
@@ -181,9 +183,10 @@ def _evaluate_one(df: pd.DataFrame, code: str, name: str, turnover_yi: float, th
     act = next((x for x in (mid, lng) if x["code"] in PRIORITY), None)
     close = float(d["Close"].iloc[-1])
     stage = "剛啟動" if "confirmed" in (mid["code"], lng["code"]) else "準備啟動" if act else "拉回買點"
+    disp_name = short_stock_label(code, lang=lg, fallback_name=name)
     return {
         "代號": code,
-        "名稱": name,
+        "名稱": disp_name,
         "類型": stage,
         "訊號": "、".join(signals),
         "收盤": close,
@@ -201,24 +204,48 @@ def _evaluate_one(df: pd.DataFrame, code: str, name: str, turnover_yi: float, th
     }
 
 
-def scan(n: int = 150, threshold: int = 70, progress=None) -> tuple[pd.DataFrame, dict]:
+def scan(n: int = 150, threshold: int = 70, progress=None, lang: str = "zh") -> tuple[pd.DataFrame, dict]:
     """掃描台股上市櫃普通股成交值前 N 大。"""
+    lg = norm_lang(lang)
     uni = universe(n)
     if uni.empty:
-        raise RuntimeError("無法取得證交所 / 櫃買中心的股票清單，請稍後再試")
+        raise RuntimeError(
+            pick(
+                lg,
+                "無法取得證交所 / 櫃買中心的股票清單，請稍後再試",
+                "Failed to fetch TWSE / TPEx stock universe; please retry shortly",
+                "대만 증권거래소(TWSE/TPEx) 종목 목록을 불러오지 못했습니다. 잠시 후 다시 시도하세요",
+            )
+        )
     tickers = [f"{c}.{m}" for c, m in zip(uni["code"], uni["market"])]
     if progress:
-        progress(0.1, f"下載 {len(tickers)} 檔台股近 2 年股價…")
+        progress(
+            0.1,
+            pick(
+                lg,
+                f"下載 {len(tickers)} 檔台股近 2 年股價…",
+                f"Downloading 2-year history for {len(tickers)} TW stocks…",
+                f"대만 주식 {len(tickers)}종목의 최근 2년 주가 다운로드 중…",
+            ),
+        )
     prices = _download(tickers)
     rows = []
     for k, (t, qrow) in enumerate(zip(tickers, uni.itertuples(index=False))):
         if progress and k % 10 == 0:
-            progress(0.3 + 0.65 * k / len(tickers), f"分析台股中…（{k}/{len(tickers)}）")
+            progress(
+                0.3 + 0.65 * k / len(tickers),
+                pick(
+                    lg,
+                    f"分析台股中…（{k}/{len(tickers)}）",
+                    f"Analyzing TW stocks… ({k}/{len(tickers)})",
+                    f"대만 주식 분석 중… ({k}/{len(tickers)})",
+                ),
+            )
         df = prices.get(t)
         if df is None:
             continue
         df = _patch(df, pd.Series(qrow._asdict()))
-        r = _evaluate_one(df, qrow.code, qrow.name, qrow.value / 1e8, threshold)
+        r = _evaluate_one(df, qrow.code, qrow.name, qrow.value / 1e8, threshold, lang=lg)
         if r:
             rows.append(r)
     res = pd.DataFrame(rows)
@@ -226,7 +253,8 @@ def scan(n: int = 150, threshold: int = 70, progress=None) -> tuple[pd.DataFrame
         res = res.sort_values(["_prio", "成交值(億)"], ascending=False).reset_index(drop=True)
     meta = {
         "market": "tw",
-        "label": f"台股成交值前 {len(tickers)} 大",
+        "lang": lg,
+        "label": pick(lg, f"台股成交值前 {len(tickers)} 大", f"TW Top {len(tickers)} by Turnover", f"대만 거래대금 상위 {len(tickers)}위"),
         "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "scanned": len(prices),
         "universe": len(tickers),
@@ -239,22 +267,43 @@ def scan(n: int = 150, threshold: int = 70, progress=None) -> tuple[pd.DataFrame
     return res, meta
 
 
-def scan_us(scope: str = "hot100", threshold: int = 70, progress=None) -> tuple[pd.DataFrame, dict]:
+def scan_us(scope: str = "hot100", threshold: int = 70, progress=None, lang: str = "zh") -> tuple[pd.DataFrame, dict]:
     """掃描美股熱門清單（hot100 = 約 105 檔權值熱門股；ai40 = AI／半導體／科技 40 檔）。"""
+    lg = norm_lang(lang)
     tickers = US_AI_40 if scope == "ai40" else US_HOT_100
-    label = f"美股 AI／科技精選 {len(tickers)} 檔" if scope == "ai40" else f"美股熱門權值 {len(tickers)} 檔"
+    label = (
+        pick(lg, f"美股 AI／科技精選 {len(tickers)} 檔", f"US AI & Tech {len(tickers)} Stocks", f"미국 AI·테크 핵심 {len(tickers)}종목")
+        if scope == "ai40"
+        else pick(lg, f"美股熱門權值 {len(tickers)} 檔", f"US Popular Leaders ({len(tickers)})", f"미국 핵심 대형주 {len(tickers)}종목")
+    )
     if progress:
-        progress(0.1, f"下載 {len(tickers)} 檔美股近 2 年股價…")
+        progress(
+            0.1,
+            pick(
+                lg,
+                f"下載 {len(tickers)} 檔美股近 2 年股價…",
+                f"Downloading 2-year history for {len(tickers)} US stocks…",
+                f"미국 주식 {len(tickers)}종목의 최근 2년 주가 다운로드 중…",
+            ),
+        )
     prices = _download(tickers)
     rows = []
     for k, t in enumerate(tickers):
         if progress and k % 8 == 0:
-            progress(0.3 + 0.65 * k / len(tickers), f"分析美股中…（{k}/{len(tickers)}）")
+            progress(
+                0.3 + 0.65 * k / len(tickers),
+                pick(
+                    lg,
+                    f"分析美股中…（{k}/{len(tickers)}）",
+                    f"Analyzing US stocks… ({k}/{len(tickers)})",
+                    f"미국 주식 분석 중… ({k}/{len(tickers)})",
+                ),
+            )
         df = prices.get(t)
         if df is None or len(df) < 260:
             continue
         turnover_yi = float(df["Close"].iloc[-1] * df["Volume"].iloc[-1]) / 1e8  # 億美元
-        r = _evaluate_one(df, t, NAME_MAP.get(t, t), turnover_yi, threshold)
+        r = _evaluate_one(df, t, NAME_MAP.get(t, t), turnover_yi, threshold, lang=lg)
         if r:
             rows.append(r)
     res = pd.DataFrame(rows)
@@ -262,6 +311,8 @@ def scan_us(scope: str = "hot100", threshold: int = 70, progress=None) -> tuple[
         res = res.sort_values(["_prio", "成交值(億)"], ascending=False).reset_index(drop=True)
     meta = {
         "market": "us",
+        "scope": scope,
+        "lang": lg,
         "label": label,
         "time": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "scanned": len(prices),
@@ -275,9 +326,9 @@ def scan_us(scope: str = "hot100", threshold: int = 70, progress=None) -> tuple[
     return res, meta
 
 
-def load_last_scan(market: str = "tw", max_age_hours: float = 12) -> tuple[pd.DataFrame | None, dict | None]:
+def load_last_scan(market: str = "tw", max_age_hours: float = 12, lang: str = "zh") -> tuple[pd.DataFrame | None, dict | None]:
+    lg = norm_lang(lang)
     sf, mf = _scan_files(market)
-    # 相容舊版台股快取檔名
     if market == "tw" and not sf.exists() and (CACHE_DIR / "scan_result.parquet").exists():
         sf, mf = CACHE_DIR / "scan_result.parquet", CACHE_DIR / "scan_meta.json"
     if not (sf.exists() and mf.exists()):
@@ -285,7 +336,22 @@ def load_last_scan(market: str = "tw", max_age_hours: float = 12) -> tuple[pd.Da
     if (time.time() - sf.stat().st_mtime) / 3600 > max_age_hours:
         return None, None
     try:
-        return pd.read_parquet(sf), json.loads(mf.read_text(encoding="utf-8"))
+        df = pd.read_parquet(sf)
+        meta = json.loads(mf.read_text(encoding="utf-8"))
+        if len(df) and "代號" in df.columns and "名稱" in df.columns:
+            df = df.copy()
+            df["名稱"] = [short_stock_label(str(c), lang=lg, fallback_name=str(nm)) for c, nm in zip(df["代號"], df["名稱"])]
+        u = meta.get("universe", 0)
+        if market == "tw":
+            meta["label"] = pick(lg, f"台股成交值前 {u} 大", f"TW Top {u} by Turnover", f"대만 거래대금 상위 {u}위")
+        else:
+            sc = meta.get("scope", "ai40" if u <= 50 else "hot100")
+            meta["label"] = (
+                pick(lg, f"美股 AI／科技精選 {u} 檔", f"US AI & Tech {u} Stocks", f"미국 AI·테크 핵심 {u}종목")
+                if sc == "ai40"
+                else pick(lg, f"美股熱門權值 {u} 檔", f"US Popular Leaders ({u})", f"미국 핵심 대형주 {u}종목")
+            )
+        return df, meta
     except Exception:
         return None, None
 
